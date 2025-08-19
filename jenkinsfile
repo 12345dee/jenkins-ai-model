@@ -1,0 +1,53 @@
+pipeline {
+  agent any
+  environment {
+    DOCKER_IMAGE = "deepak37/iris-api:latest"   // change username if needed
+  }
+  stages {
+    stage('Checkout') {
+      steps { checkout scm }
+    }
+
+    stage('Train Model') {
+      steps {
+        sh '''
+          set -e
+          # Train inside an ephemeral Python container; save artifacts to workspace
+          docker run --rm \
+            -v "$PWD":/work -w /work \
+            python:3.11-slim bash -lc "
+              pip install --no-cache-dir -r model/requirements.txt &&
+              python model/train.py
+            "
+          echo "Artifacts:"
+          ls -lah artifacts
+        '''
+      }
+    }
+
+    stage('Build API Image') {
+      steps {
+        sh 'docker build -t $DOCKER_IMAGE -f api/Dockerfile .'
+      }
+    }
+
+    stage('Deploy (EC2 Docker)') {
+      steps {
+        sh '''
+          docker stop iris-api || true
+          docker rm iris-api || true
+          docker run -d -p 8000:8000 --name iris-api $DOCKER_IMAGE
+        '''
+      }
+    }
+  }
+  post {
+    success {
+      archiveArtifacts artifacts: 'artifacts/**', fingerprint: true
+      echo 'Pipeline finished successfully.'
+    }
+    always {
+      sh 'docker images --format "{{.Repository}}:{{.Tag}} {{.Size}}" || true'
+    }
+  }
+}
